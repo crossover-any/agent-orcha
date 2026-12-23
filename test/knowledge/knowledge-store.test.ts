@@ -861,6 +861,35 @@ describe('KnowledgeStore.loadDocuments', () => {
     const docs = await KnowledgeStore.loadDocuments(config, tempDir);
     assert.equal(docs.length, 0);
   });
+
+  it('should treat a file source that points at a directory as a directory', async () => {
+    const dataDir = path.join(tempDir, 'knowledge', 'data');
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.writeFile(path.join(dataDir, 'a.txt'), 'File A content');
+    await fs.writeFile(path.join(dataDir, 'b.txt'), 'File B content');
+
+    const config = makeFileConfig({
+      source: { type: 'file', path: './knowledge/data' },
+    } as any);
+
+    const docs = await KnowledgeStore.loadDocuments(config, tempDir);
+    assert.equal(docs.length, 2);
+    assert.ok(docs.some((d) => d.pageContent.includes('File A content')));
+    assert.ok(docs.some((d) => d.pageContent.includes('File B content')));
+  });
+
+  it('should hash all files when a file source points at a directory', async () => {
+    const dataDir = path.join(tempDir, 'knowledge', 'data');
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.writeFile(path.join(dataDir, 'a.txt'), 'File A content');
+
+    const config = makeFileConfig({
+      source: { type: 'file', path: './knowledge/data' },
+    } as any);
+
+    const hashes = await KnowledgeStore.computeFileHashes(config, tempDir);
+    assert.ok(Object.keys(hashes).some((k) => k.endsWith('a.txt')));
+  });
 });
 
 // --- Initialize with mock dependencies ---

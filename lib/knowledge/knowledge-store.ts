@@ -14,7 +14,7 @@ import { getEmbeddingConfig, resolveApiKey } from '../llm/llm-config.ts';
 import { detectProvider } from '../llm/provider-detector.ts';
 import { OmniEmbeddingsProvider } from '../llm/providers/omni-embeddings.ts';
 import { resolveModelFile } from '../local-llm/resolve-model-path.ts';
-import { DatabaseLoader, WebLoader, TextLoader, JSONLoader, CSVLoader, PDFLoader } from './loaders/index.ts';
+import { DatabaseLoader, WebLoader, TextLoader, JSONLoader, CSVLoader, PDFLoader, XLSXLoader } from './loaders/index.ts';
 import cron from 'node-cron';
 import { substituteEnvVars } from '../utils/env-substitution.ts';
 import { createLogger } from '../logger.ts';
@@ -271,6 +271,7 @@ export class KnowledgeStore {
 
     onProgress?.({ name, phase: 'loading', progress: 0, message: 'Starting initialization...' });
     const startTime = Date.now();
+    let sqliteStore: SqliteStore | undefined;
 
     try {
       // 1. Create embeddings and test to get dimensions
@@ -289,7 +290,7 @@ export class KnowledgeStore {
         try { await fs.unlink(dbPath); } catch { /* may not exist */ }
       }
 
-      const sqliteStore = new SqliteStore(dbPath, dimensions);
+      sqliteStore = new SqliteStore(dbPath, dimensions);
 
       // 3. Check if DB already has valid data
       const storedHashes = sqliteStore.getMeta('sourceHashes');
@@ -404,6 +405,11 @@ export class KnowledgeStore {
 
       return instance;
     } catch (error) {
+      // Release the SQLite handle on failure so Windows can clean up WAL/SHM files
+      // and a later retry can reopen the database.
+      if (sqliteStore && !this.sqliteStores.has(name)) {
+        try { sqliteStore.close(); } catch { /* ignore */ }
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       metadata.status = 'error';
       metadata.errorMessage = errorMessage;
@@ -725,8 +731,10 @@ export class KnowledgeStore {
     const loaderType = config.loader?.type ?? 'text';
     const sourcePath = path.join(workspaceRoot, config.source.path);
 
-    if (config.source.type === 'directory') {
-      const pattern = config.source.pattern ?? '*';
+    if (config.source.type === 'directory' || (config.source.type === 'file' && await this.isDirectory(sourcePath))) {
+      // A `file` source that points at a directory is treated like a directory
+      // source so uploads to `knowledge/<path>/` keep working.
+      const pattern = (config.source as { pattern?: string }).pattern ?? '*';
       const files = await glob(pattern, { cwd: sourcePath, absolute: true });
       logger.info(`Found ${files.length} file(s) in ${sourcePath}`);
 
@@ -747,11 +755,25 @@ export class KnowledgeStore {
     throw new Error(`Unknown source type: ${(config.source as any).type}`);
   }
 
+  private static async isDirectory(dirPath: string): Promise<boolean> {
+    try {
+      return (await fs.stat(dirPath)).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
   private static createLoader(type: string, filePath: string) {
+    const ext = path.extname(filePath).toLowerCase();
+    // Auto-detect spreadsheet files even when the default text loader is configured
+    if ((type === 'text' || type === 'markdown') && (ext === '.xlsx' || ext === '.xlsm' || ext === '.xls')) {
+      return new XLSXLoader(filePath);
+    }
     switch (type) {
       case 'pdf': return new PDFLoader(filePath);
       case 'csv': return new CSVLoader(filePath);
       case 'json': return new JSONLoader(filePath);
+      case 'xlsx': return new XLSXLoader(filePath);
       case 'text':
       case 'markdown':
       default: return new TextLoader(filePath);
@@ -778,9 +800,9 @@ export class KnowledgeStore {
   ): Promise<Record<string, string>> {
     const hashes: Record<string, string> = {};
 
-    if (config.source.type === 'directory') {
+    if (config.source.type === 'directory' || (config.source.type === 'file' && await this.isDirectory(path.join(workspaceRoot, config.source.path)))) {
       const sourcePath = path.join(workspaceRoot, config.source.path);
-      const pattern = config.source.pattern ?? '*';
+      const pattern = (config.source as { pattern?: string }).pattern ?? '*';
       const files = await glob(pattern, { cwd: sourcePath, absolute: true });
       for (const file of files) {
         const content = await fs.readFile(file);

@@ -40,7 +40,7 @@ export const SourceConfigSchema = z.discriminatedUnion('type', [
 ]);
 
 export const LoaderConfigSchema = z.object({
-  type: z.enum(['text', 'pdf', 'csv', 'json', 'markdown', 'html']).default('text'),
+  type: z.enum(['text', 'pdf', 'csv', 'json', 'markdown', 'html', 'xlsx']).default('text'),
   options: z.record(z.unknown()).optional(),
 });
 

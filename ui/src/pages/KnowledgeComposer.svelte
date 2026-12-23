@@ -319,6 +319,7 @@
         <option value="csv">CSV</option>
         <option value="json">JSON</option>
         <option value="markdown">Markdown</option>
+        <option value="xlsx">Excel (.xlsx)</option>
         <option value="html">HTML</option>
       </select>
     </label>

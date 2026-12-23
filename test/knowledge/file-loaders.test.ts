@@ -3,7 +3,47 @@ import { strict as assert } from 'node:assert';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
-import { TextLoader, JSONLoader, CSVLoader, PDFLoader } from '../../lib/knowledge/loaders/file-loaders.ts';
+import { TextLoader, JSONLoader, CSVLoader, PDFLoader, XLSXLoader } from '../../lib/knowledge/loaders/file-loaders.ts';
+import JSZip from 'jszip';
+
+/** Build a minimal .xlsx (OOXML zip) with shared strings and an inline sheet. */
+async function writeTestXlsx(filePath: string, sheets: Array<{ name: string; rows: string[][] }>) {
+  const shared: string[] = [];
+  const sharedIndex = (v: string) => {
+    const idx = shared.indexOf(v);
+    if (idx >= 0) return idx;
+    shared.push(v);
+    return shared.length - 1;
+  };
+  const colName = (i: number) => {
+    let s = '';
+    let n = i + 1;
+    while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  };
+  const sheetXml = (rows: string[][]) => {
+    const body = rows.map((row, r) => {
+      const cells = row.map((v, c) => `<c r="${colName(c)}${r + 1}" t="s"><v>${sharedIndex(v)}</v></c>`).join('');
+      return `<row r="${r + 1}">${cells}</row>`;
+    }).join('');
+    return `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
+  };
+  const zip = new JSZip();
+  const sheetEntries = sheets.map((s, i) => ({ ...s, path: `xl/worksheets/sheet${i + 1}.xml` }));
+  zip.file('xl/workbook.xml',
+    `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>` +
+    sheetEntries.map((s, i) => `<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') +
+    `</sheets></workbook>`);
+  zip.file('xl/_rels/workbook.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    sheetEntries.map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
+    `</Relationships>`);
+  for (const s of sheetEntries) zip.file(s.path, sheetXml(s.rows));
+  zip.file('xl/sharedStrings.xml',
+    `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${shared.length}">` +
+    shared.map(v => `<si><t>${v}</t></si>`).join('') + `</sst>`);
+  await fs.writeFile(filePath, await zip.generateAsync({ type: 'nodebuffer' }));
+}
 
 let tmpDir: string;
 
@@ -155,5 +195,32 @@ describe('PDFLoader', () => {
       // It will either fail with "pdf-parse is required" or with a pdf parsing error
       return err instanceof Error;
     });
+  });
+});
+
+describe('XLSXLoader', () => {
+  it('should load each sheet as a document with pipe-separated rows', async () => {
+    const filePath = path.join(tmpDir, 'plan.xlsx');
+    await writeTestXlsx(filePath, [
+      { name: 'Sheet1', rows: [['模块', '负责人'], ['订单', '张三']] },
+      { name: '待办', rows: [['任务', '状态'], ['导出 Excel', '待开发']] },
+    ]);
+
+    const loader = new XLSXLoader(filePath);
+    const docs = await loader.load();
+    assert.equal(docs.length, 2);
+    assert.equal(docs[0]!.metadata.sheet, 'Sheet1');
+    assert.ok(docs[0]!.pageContent.includes('# Sheet: Sheet1'));
+    assert.ok(docs[0]!.pageContent.includes('模块 | 负责人'));
+    assert.ok(docs[0]!.pageContent.includes('订单 | 张三'));
+    assert.equal(docs[1]!.metadata.sheet, '待办');
+    assert.ok(docs[1]!.pageContent.includes('导出 Excel | 待开发'));
+  });
+
+  it('should throw a clear error for non-xlsx content', async () => {
+    const filePath = path.join(tmpDir, 'broken.xlsx');
+    await fs.writeFile(filePath, 'not a zip file');
+    const loader = new XLSXLoader(filePath);
+    await assert.rejects(() => loader.load(), /Failed to read spreadsheet/);
   });
 });
