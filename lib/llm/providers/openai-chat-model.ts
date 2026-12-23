@@ -275,6 +275,9 @@ export class OpenAIChatModel implements ChatModel {
     const params: OpenAI.ChatCompletionCreateParamsNonStreaming & { enable_thinking?: boolean; options?: Record<string, unknown> } = {
       model: this.modelName,
       messages: this.toOpenAIMessages(messages),
+      // Some OpenAI-compatible gateways default to SSE streaming when `stream`
+      // is omitted, returning `text/event-stream` even for non-streaming calls.
+      stream: false,
       ...(!this.isReasoningModel && this.temperature !== undefined ? { temperature: this.temperature } : {}),
       ...(this.maxTokens
         ? this.isReasoningModel
@@ -299,7 +302,11 @@ export class OpenAIChatModel implements ChatModel {
     };
 
     const response = await this.client.chat.completions.create(params);
-    const choice = response.choices[0]!;
+    const choice = response?.choices?.[0];
+    if (!choice) {
+      logger.error(`[OpenAI] Unexpected response shape (no choices) — model: ${this.modelName}, keys: ${response && typeof response === 'object' ? Object.keys(response).join(',') : typeof response}`);
+      throw new Error(`LLM returned no choices for model "${this.modelName}"`);
+    }
     let reasoning = (choice.message as any)?.reasoning_content ?? '';
     let content = choice.message.content ?? '';
 
@@ -360,7 +367,7 @@ export class OpenAIChatModel implements ChatModel {
 
     for await (const chunk of stream) {
       chunkCount++;
-      const delta = chunk.choices[0]?.delta;
+      const delta = chunk.choices?.[0]?.delta;
 
       // Yield content chunks — parse <think> tags from models like Qwen3.5
       // that embed reasoning in content instead of using reasoning_content

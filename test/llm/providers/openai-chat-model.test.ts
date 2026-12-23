@@ -110,6 +110,42 @@ describe('OpenAIChatModel', () => {
       assert.equal(result.usage_metadata, undefined);
     });
 
+    it('should explicitly send stream: false to support gateways that default to SSE', async () => {
+      const mockClient = {
+        chat: {
+          completions: {
+            create: mock.fn(async () => ({
+              choices: [{ message: { content: 'ok' } }],
+            })),
+          },
+        },
+      };
+
+      const model = createModel(mockClient);
+      await model.invoke([{ role: 'human', content: 'hi' }]);
+      const callArgs = mockClient.chat.completions.create.mock.calls[0]!.arguments[0];
+      assert.equal(callArgs.stream, false);
+    });
+
+    it('should throw a descriptive error when response has no choices', async () => {
+      const mockClient = {
+        chat: {
+          completions: {
+            create: mock.fn(async () => {
+              // e.g. an SSE body returned as a raw string by a misbehaving gateway
+              return 'data: {"choices":[{"delta":{"content":"hi"}}]}';
+            }),
+          },
+        },
+      };
+
+      const model = createModel(mockClient);
+      await assert.rejects(
+        () => model.invoke([{ role: 'human', content: 'hi' }]),
+        /LLM returned no choices for model "gpt-4"/,
+      );
+    });
+
     it('should handle default message role fallback', async () => {
       const mockClient = {
         chat: {
