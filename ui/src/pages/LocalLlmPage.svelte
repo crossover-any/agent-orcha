@@ -225,6 +225,7 @@
   let cloudBaseUrl = $state('');
   let cloudSaveStatus = $state('');
   let cloudSaving = $state(false);
+  let settingEmbDefault = $state<string | null>(null);
 
   // Managed engine slider state
   let ctxSliderValue = $state(8192);
@@ -504,6 +505,19 @@
     }
   }
 
+  async function setDefaultEmbedding(configName: string) {
+    settingEmbDefault = configName;
+    try {
+      await api.saveLlmEmbedding('default', { _pointer: configName });
+      await loadLlmConfig();
+    } catch (e: any) {
+      console.error('Failed to set default embedding:', e);
+      cloudSaveStatus = `error:${e.message}`;
+    } finally {
+      settingEmbDefault = null;
+    }
+  }
+
   // Cloud config - model entry for current provider
   let cloudModelEntry = $derived(() => {
     const isDefault = resolveDefault('models')?._provider === activeProvider;
@@ -685,14 +699,6 @@
       cloudMaxTokens = entry.maxTokens != null ? String(entry.maxTokens) : '';
       cloudThinkingBudget = entry.thinkingBudget != null ? String(entry.thinkingBudget) : '';
       cloudBaseUrl = entry.baseUrl || '';
-
-      // Embedding
-      const embDefault = resolveDefault('embeddings');
-      const isEmbDefault = embDefault?.provider === provider;
-      const currentEmb = isEmbDefault ? embDefault?.model : popularEmbs[0] || '';
-      const isCustomEmb = currentEmb && !popularEmbs.includes(currentEmb);
-      cloudEmbModel = isCustomEmb ? '' : (currentEmb || '');
-      cloudEmbModelCustom = isCustomEmb ? currentEmb : '';
     } else {
       cloudModel = popularModels[0] || '';
       cloudModelCustom = '';
@@ -701,9 +707,19 @@
       cloudMaxTokens = '';
       cloudThinkingBudget = '';
       cloudBaseUrl = '';
-      cloudEmbModel = popularEmbs[0] || '';
-      cloudEmbModelCustom = '';
     }
+
+    // Embedding: read this provider's own saved config. Reading only the
+    // global default makes a saved custom embedding (e.g. Qwen3-Embedding-4B)
+    // appear to revert to the first popular model after reload.
+    // This is independent of whether a chat model entry exists for the provider.
+    let providerEmb = llmConfig?.embeddings?.[provider];
+    if (typeof providerEmb === 'string') providerEmb = llmConfig?.embeddings?.[providerEmb];
+    const currentEmb = (providerEmb && typeof providerEmb === 'object' ? providerEmb.model : null)
+      || popularEmbs[0] || '';
+    const isCustomEmb = currentEmb && !popularEmbs.includes(currentEmb);
+    cloudEmbModel = isCustomEmb ? '' : (currentEmb || '');
+    cloudEmbModelCustom = isCustomEmb ? currentEmb : '';
     cloudSaveStatus = '';
   }
 
@@ -1053,19 +1069,32 @@
         ...(cloudThinkingBudget !== '' ? { thinkingBudget: parseInt(cloudThinkingBudget) } : {}),
       };
 
-      await api.saveLlmModel(provider, config);
+      const ensureOk = (res: any) => {
+        if (res && (res.error || res.statusCode >= 400)) {
+          throw new Error(res.message || res.error || 'Save failed');
+        }
+        return res;
+      };
 
+      const popularEmbs = POPULAR_EMBEDDINGS[provider] || [];
       const embModel = cloudEmbModel || cloudEmbModelCustom.trim();
+      if (popularEmbs.length > 0 && !embModel) {
+        throw new Error('Please select or enter an embedding model name');
+      }
+
+      ensureOk(await api.saveLlmModel(provider, config));
+
       if (embModel) {
-        await api.saveLlmEmbedding(provider, {
+        ensureOk(await api.saveLlmEmbedding(provider, {
           provider,
           model: embModel,
           ...(apiKey ? { apiKey } : {}),
           ...(cloudBaseUrl.trim() ? { baseUrl: cloudBaseUrl.trim() } : {}),
-        });
+        }));
       }
 
       await loadLlmConfig();
+      syncCloudForm();
       cloudSaveStatus = 'saved';
       setTimeout(() => { cloudSaveStatus = ''; }, 3000);
     } catch (e: any) {
@@ -1413,7 +1442,21 @@
         <!-- Embedding Model -->
         {#if popularEmbs.length > 0}
           <div class="llm-form-group">
-            <label class="llm-form-label" for="cloudEmbModel">Embedding Model</label>
+            <div class="flex items-center justify-between">
+              <label class="llm-form-label" for="cloudEmbModel">Embedding Model</label>
+              {#if resolveDefaultKey('embeddings') === provider}
+                <span class="badge badge-green text-2xs">default</span>
+              {:else}
+                <button class="btn btn-ghost btn-sm" disabled={settingEmbDefault === provider}
+                  onclick={() => setDefaultEmbedding(provider)}>
+                  {#if settingEmbDefault === provider}
+                    <i class="fas fa-spinner fa-spin mr-1"></i>Setting...
+                  {:else}
+                    Set as default
+                  {/if}
+                </button>
+              {/if}
+            </div>
             <div class="llm-form-row">
               <select id="cloudEmbModel" class="select" bind:value={cloudEmbModel}>
                 {#each popularEmbs as m}

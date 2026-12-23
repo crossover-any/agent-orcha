@@ -8,6 +8,7 @@ import { createTestApp } from '../helpers/mock-fastify.ts';
 import { llmRoutes } from '../../src/routes/llm.route.ts';
 import { loadModelsConfig, getModelsConfig } from '../../lib/llm/llm-config.ts';
 import { LLMFactory } from '../../lib/llm/llm-factory.ts';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturePath = path.join(__dirname, '..', 'fixtures', 'models.yaml');
@@ -484,6 +485,48 @@ describe('llm.route', () => {
       assert.equal(saved.dimensions, undefined);
 
       fs.rmSync(path.dirname(tmpPath), { recursive: true });
+    });
+
+    it('should inherit the chat key when embedding still uses an unresolved env placeholder', async () => {
+      const tmpPath = createTempModelsYaml();
+      const raw = parseYaml(fs.readFileSync(tmpPath, 'utf8')) as any;
+      raw.llm.openai.apiKey = 'sk-chat-real-key';
+      raw.embeddings.openai.apiKey = '${OPENAI_API_KEY}';
+      fs.writeFileSync(tmpPath, stringifyYaml(raw, { lineWidth: 0 }));
+
+      const prevKey = process.env.OPENAI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      try {
+        await loadModelsConfig(tmpPath);
+        const result = await createTestApp(llmRoutes, '/api/llm', { modelsConfigPath: tmpPath });
+        app = result.app;
+
+        const res = await app.inject({
+          method: 'PUT',
+          url: '/api/llm/config/embeddings/openai',
+          payload: {
+            provider: 'openai',
+            model: 'Qwen3-Embedding-4B',
+            baseUrl: 'http://localhost:8080/v1',
+            apiKey: '${OPENAI_API_KEY}',
+          },
+        });
+        assert.equal(res.statusCode, 200);
+
+        const saved = getModelsConfig()!.embeddings.openai as any;
+        assert.equal(saved.model, 'Qwen3-Embedding-4B');
+        assert.equal(saved.apiKey, 'sk-chat-real-key');
+
+        // The explicit key must survive a save/reload round-trip instead of
+        // being rewritten back to the unresolved placeholder.
+        const onDisk = parseYaml(fs.readFileSync(tmpPath, 'utf8')) as any;
+        assert.equal(onDisk.embeddings.openai.apiKey, 'sk-chat-real-key');
+        assert.equal(onDisk.embeddings.openai.model, 'Qwen3-Embedding-4B');
+      } finally {
+        if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = prevKey;
+        fs.rmSync(path.dirname(tmpPath), { recursive: true });
+      }
     });
   });
 

@@ -345,11 +345,18 @@ function syncToRaw(config: ModelsConfig): void {
       } else {
         const rawEntry = rawSection[key];
         if (rawEntry && typeof rawEntry === 'object') {
-          // Existing entry — preserve ${...} apiKey reference
+          // Existing entry — preserve ${...} apiKey reference only when the
+          // runtime value still corresponds to that reference. If the key was
+          // changed (e.g. an embedding entry inherited the chat entry's
+          // explicit key), persist the new value instead of restoring the
+          // unresolved placeholder.
           const rawApiKey = (rawEntry as any).apiKey;
           rawSection[key] = { ...value };
           if (rawApiKey && typeof rawApiKey === 'string' && rawApiKey.includes('${')) {
-            (rawSection[key] as any).apiKey = rawApiKey;
+            const resolvedRawApiKey = substituteEnvVars(rawApiKey);
+            if (value.apiKey === rawApiKey || value.apiKey === resolvedRawApiKey) {
+              (rawSection[key] as any).apiKey = rawApiKey;
+            }
           }
         } else {
           // New entry — write as-is

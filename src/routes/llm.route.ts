@@ -324,6 +324,28 @@ export const llmRoutes: FastifyPluginAsync = async (fastify) => {
         }
       }
 
+      // An embedding entry often uses the same provider credentials as the
+      // chat entry of the same name. If its key is an unresolved ${VAR}
+      // placeholder (or missing) while the chat entry has a usable key,
+      // carry that key over so a saved embedding model can actually be
+      // called. Keep explicit, resolved embedding keys untouched.
+      const embeddingKey = body.apiKey;
+      const embeddingProvider = detectProvider(body as any);
+      const embeddingKeyResolved = embeddingKey
+        ? resolveApiKey(embeddingProvider, embeddingKey)
+        : undefined;
+      if (!embeddingKeyResolved) {
+        const chatEntry = config.llm[name];
+        const chatConfig = (chatEntry && typeof chatEntry === 'object') ? chatEntry : null;
+        const chatKey = chatConfig?.apiKey;
+        const chatKeyResolved = chatKey
+          ? resolveApiKey(detectProvider(chatConfig as any), chatKey)
+          : undefined;
+        if (chatKeyResolved) {
+          body.apiKey = chatKey;
+        }
+      }
+
       if (!body.baseUrl) delete body.baseUrl;
       if (body.dimensions == null) delete body.dimensions;
 
