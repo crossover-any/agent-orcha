@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { api } from '../lib/services/api.ts';
+
   const KNOWN_SCHEDULES = ['', '*/15 * * * *', '*/30 * * * *', '0 * * * *', '0 */6 * * *', '0 */12 * * *', '0 0 * * *', '0 0 * * 0'];
 
   // Props — same pattern as AgentComposer
@@ -36,6 +39,33 @@
   let formDefaultK = $state(4);
   let formScoreThreshold = $state('');
   let formReindexSchedule = $state('');
+
+  // Embedding config choices loaded from models.yaml (via /api/llm/config)
+  let embeddingChoices = $state<Array<{ key: string; model: string }>>([]);
+  let defaultEmbeddingModel = $state('');
+
+  async function loadEmbeddingChoices() {
+    try {
+      const cfg = await api.getLlmConfig();
+      const emb: Record<string, any> = cfg?.embeddings || {};
+      const choices: Array<{ key: string; model: string }> = [];
+      for (const [key, val] of Object.entries(emb)) {
+        if (key === 'default') continue;
+        if (val && typeof val === 'object') {
+          choices.push({ key, model: val.model || key });
+        }
+      }
+      embeddingChoices = choices;
+
+      const defVal = emb['default'];
+      const defCfg = typeof defVal === 'string' ? emb[defVal] : defVal;
+      defaultEmbeddingModel = (defCfg && typeof defCfg === 'object' && defCfg.model) ? defCfg.model : '';
+    } catch {
+      // No models config available — keep free-form default
+    }
+  }
+
+  onMount(() => { loadEmbeddingChoices(); });
 
   // Load data into form fields
   function loadFromData(incoming: Record<string, any>) {
@@ -314,7 +344,22 @@
       </label>
       <label class="form-label half">
         Embedding
-        <input class="input" type="text" bind:value={formEmbedding} placeholder="default" oninput={fireChange} />
+        {#if embeddingChoices.length > 0}
+          <select class="input" bind:value={formEmbedding} onchange={fireChange}>
+            <option value="default">
+              default{defaultEmbeddingModel ? ` (${defaultEmbeddingModel})` : ''}
+            </option>
+            {#each embeddingChoices as c (c.key)}
+              <option value={c.key}>{c.key} — {c.model}</option>
+            {/each}
+            {#if formEmbedding !== 'default' && !embeddingChoices.some(c => c.key === formEmbedding)}
+              <option value={formEmbedding}>{formEmbedding}</option>
+            {/if}
+          </select>
+          <span class="form-hint">Embedding config from models.yaml. Set a remote provider as default on the LLM page.</span>
+        {:else}
+          <input class="input" type="text" bind:value={formEmbedding} placeholder="default" oninput={fireChange} />
+        {/if}
       </label>
     </div>
   </div>

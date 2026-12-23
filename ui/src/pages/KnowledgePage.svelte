@@ -15,6 +15,7 @@
     source?: { type?: string; path?: string };
     defaultK?: number;
     embeddingModel?: string;
+    embeddingResolved?: { key: string; model: string; provider?: string };
     lastIndexedAt?: string;
     lastIndexDurationMs?: number;
     documentCount?: number;
@@ -694,7 +695,15 @@
         </div>
         <div class="panel-sm">
           <span class="text-muted">Embedding</span>
-          <div class="text-primary mt-1">{selectedStore.embeddingModel || 'default'}</div>
+          <div class="text-primary mt-1">
+            {#if selectedStore.embeddingResolved && selectedStore.embeddingResolved.model !== selectedStore.embeddingModel}
+              {selectedStore.embeddingModel} → {selectedStore.embeddingResolved.model}
+            {:else if selectedStore.embeddingResolved}
+              {selectedStore.embeddingResolved.model}
+            {:else}
+              {selectedStore.embeddingModel || 'default'}
+            {/if}
+          </div>
         </div>
         <div class="panel-sm">
           <span class="text-muted">Last Indexed</span>

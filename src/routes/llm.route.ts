@@ -350,6 +350,29 @@ export const llmRoutes: FastifyPluginAsync = async (fastify) => {
       if (body.dimensions == null) delete body.dimensions;
 
       config.embeddings[name] = EmbeddingModelConfigSchema.parse(body);
+
+      // If the current default embedding is not usable (e.g. it still points at
+      // a local omni model that was never downloaded), promote the embedding
+      // the user just configured so knowledge stores stop using the stale one.
+      // Only switch when the new entry itself looks usable, and never override
+      // an explicit default that already works.
+      if (name !== 'default') {
+        try {
+          const currentDefault = getEmbeddingConfig('default');
+          const currentReady = await checkConfigReady(currentDefault as any, manager);
+          if (!currentReady.ready) {
+            const newReady = await checkConfigReady(getEmbeddingConfig(name) as any, manager);
+            if (newReady.ready) {
+              config.embeddings['default'] = name;
+              logger.info(`[LLM] Embedding default switched to "${name}" (previous default was unusable: ${currentReady.reason ?? 'unknown'})`);
+            }
+          }
+        } catch {
+          // No default configured yet — use the entry just saved
+          config.embeddings['default'] = name;
+        }
+      }
+
       await saveModelsConfig(modelsConfigPath, config);
 
       return { ok: true };

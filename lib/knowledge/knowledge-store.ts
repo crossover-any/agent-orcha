@@ -606,7 +606,13 @@ export class KnowledgeStore {
   // --- Static Helpers (reused from old KnowledgeStoreFactory) ---
 
   static async createEmbeddings(configName: string, workspaceRoot?: string): Promise<Embeddings> {
-    const embeddingConfig = getEmbeddingConfig(configName);
+    let embeddingConfig;
+    try {
+      embeddingConfig = getEmbeddingConfig(configName);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(`Embedding config "${configName}" could not be resolved: ${msg}`);
+    }
     const eosToken = embeddingConfig.eosToken;
 
     const provider = detectProvider(embeddingConfig);
@@ -620,6 +626,18 @@ export class KnowledgeStore {
         let modelPath = embeddingConfig.model;
         if (!modelPath.includes('/') && !modelPath.includes('\\') && workspaceRoot) {
           modelPath = await resolveModelFile(path.join(workspaceRoot, '.models'), modelPath);
+        }
+        // Fail early with an actionable message when the local GGUF is missing
+        // instead of surfacing an obscure native load error.
+        try {
+          await fs.stat(modelPath);
+        } catch {
+          throw new Error(
+            `Embedding config "${configName}" points to local omni model "${embeddingConfig.model}", ` +
+            `but the model file was not found at ${modelPath}. ` +
+            `Download the model, or change the default embedding to a configured provider ` +
+            `(e.g. set "embeddings.default" to a remote provider in Models).`
+          );
         }
         baseEmbeddings = new OmniEmbeddingsProvider({ modelPath });
         break;

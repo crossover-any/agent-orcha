@@ -528,6 +528,69 @@ describe('llm.route', () => {
         fs.rmSync(path.dirname(tmpPath), { recursive: true });
       }
     });
+
+    it('should switch default embedding when the current default omni model is not downloaded', async () => {
+      const tmpPath = createTempModelsYaml();
+      const raw = parseYaml(fs.readFileSync(tmpPath, 'utf8')) as any;
+      raw.embeddings = {
+        default: 'omni',
+        omni: { provider: 'omni', model: 'nomic-embed-text-v1.5.Q4_K_M' },
+      };
+      fs.writeFileSync(tmpPath, stringifyYaml(raw, { lineWidth: 0 }));
+
+      await loadModelsConfig(tmpPath);
+      const result = await createTestApp(llmRoutes, '/api/llm', { modelsConfigPath: tmpPath });
+      app = result.app;
+
+      // Configure a remote embedding while default still points at the missing local model
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/llm/config/embeddings/openai',
+        payload: {
+          provider: 'openai',
+          model: 'Qwen3-Embedding-4B',
+          baseUrl: 'http://localhost:8080/v1',
+          apiKey: 'sk-test-key',
+        },
+      });
+      assert.equal(res.statusCode, 200);
+
+      const config = getModelsConfig()!;
+      assert.equal(config.embeddings.default, 'openai');
+      const saved = config.embeddings.openai as any;
+      assert.equal(saved.model, 'Qwen3-Embedding-4B');
+
+      fs.rmSync(path.dirname(tmpPath), { recursive: true });
+    });
+
+    it('should keep a working default embedding unchanged when another entry is saved', async () => {
+      const tmpPath = createTempModelsYaml();
+      const raw = parseYaml(fs.readFileSync(tmpPath, 'utf8')) as any;
+      raw.embeddings = {
+        default: 'openai',
+        openai: { provider: 'openai', model: 'text-embedding-3-small', apiKey: 'sk-real' },
+        gemini: { provider: 'gemini', model: 'gemini-embedding-001', apiKey: 'g-real' },
+      };
+      fs.writeFileSync(tmpPath, stringifyYaml(raw, { lineWidth: 0 }));
+
+      await loadModelsConfig(tmpPath);
+      const result = await createTestApp(llmRoutes, '/api/llm', { modelsConfigPath: tmpPath });
+      app = result.app;
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: '/api/llm/config/embeddings/gemini',
+        payload: {
+          provider: 'gemini',
+          model: 'gemini-embedding-001',
+          apiKey: 'g-real',
+        },
+      });
+      assert.equal(res.statusCode, 200);
+      assert.equal(getModelsConfig()!.embeddings.default, 'openai');
+
+      fs.rmSync(path.dirname(tmpPath), { recursive: true });
+    });
   });
 
   // ─── GET /readiness (lines 244-272) ───

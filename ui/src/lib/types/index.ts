@@ -106,6 +106,7 @@ export interface KnowledgeStore {
   communityCount?: number;
   defaultK?: number;
   embeddingModel?: string;
+  embeddingResolved?: { key: string; model: string; provider?: string };
   lastIndexedAt?: string;
   lastIndexDurationMs?: number;
   errorMessage?: string;

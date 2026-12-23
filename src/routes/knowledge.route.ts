@@ -5,11 +5,44 @@ import multipart from '@fastify/multipart';
 import type { FastifyPluginAsync } from 'fastify';
 import type { IndexingProgressCallback } from '../../lib/knowledge/knowledge-store-metadata.ts';
 import { KnowledgeConfigSchema } from '../../lib/knowledge/types.ts';
+import { getEmbeddingConfig, resolveDefaultName, getModelsConfig } from '../../lib/llm/llm-config.ts';
+import { detectProvider } from '../../lib/llm/provider-detector.ts';
 import { createLogger } from '../../lib/logger.ts';
 
 const logger = createLogger('KnowledgeRoutes');
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+
+/**
+ * Resolve a knowledge store's embedding reference (e.g. "default") to the
+ * concrete embedding config entry it points at, plus display info.
+ * Falls back to the raw reference when no models config is loaded or the
+ * reference cannot be resolved.
+ */
+function resolveEmbeddingInfo(ref: string): { key: string; model: string; provider?: string } {
+  try {
+    const config = getEmbeddingConfig(ref);
+    const key = ref === 'default' ? resolveDefaultName('embeddings') : ref;
+    return {
+      key,
+      model: config.model,
+      provider: detectProvider(config),
+    };
+  } catch {
+    return { key: ref, model: ref };
+  }
+}
+
+/** True when the referenced embedding config actually exists in models.yaml. */
+function isEmbeddingRefValid(ref: string): boolean {
+  try {
+    if (!getModelsConfig()) return true;
+    getEmbeddingConfig(ref);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface KnowledgeParams {
   name: string;
@@ -125,6 +158,14 @@ export const knowledgeRoutes: FastifyPluginAsync = async (fastify) => {
     if (body.reindex) config.reindex = body.reindex;
     if (body.metadata) config.metadata = body.metadata;
 
+    // Reject an embedding reference that doesn't exist in models.yaml so users
+    // get a clear error instead of a confusing failure during indexing.
+    if (body.embedding && !isEmbeddingRefValid(body.embedding)) {
+      return reply.status(400).send({
+        error: `Embedding config "${body.embedding}" not found in models.yaml`,
+      });
+    }
+
     // Validate via Zod
     try {
       KnowledgeConfigSchema.parse(config);
@@ -206,6 +247,13 @@ export const knowledgeRoutes: FastifyPluginAsync = async (fastify) => {
       if (body.search) config.search = body.search;
       if (body.reindex) config.reindex = body.reindex;
       if (body.metadata) config.metadata = body.metadata;
+
+      // Reject an embedding reference that doesn't exist in models.yaml
+      if (body.embedding && !isEmbeddingRefValid(body.embedding)) {
+        return reply.status(400).send({
+          error: `Embedding config "${body.embedding}" not found in models.yaml`,
+        });
+      }
 
       // Validate via Zod
       try {
@@ -372,6 +420,7 @@ export const knowledgeRoutes: FastifyPluginAsync = async (fastify) => {
         entityCount: status?.entityCount ?? 0,
         edgeCount: status?.edgeCount ?? 0,
         embeddingModel: status?.embeddingModel ?? config.embedding,
+        embeddingResolved: resolveEmbeddingInfo(config.embedding),
         errorMessage: status?.errorMessage ?? null,
         isIndexing: fastify.orchestrator.knowledge.isIndexing(config.name),
       };
@@ -416,6 +465,7 @@ export const knowledgeRoutes: FastifyPluginAsync = async (fastify) => {
         entityCount: statusData?.entityCount ?? 0,
         edgeCount: statusData?.edgeCount ?? 0,
         embeddingModel: statusData?.embeddingModel ?? config.embedding,
+        embeddingResolved: resolveEmbeddingInfo(config.embedding),
         errorMessage: statusData?.errorMessage ?? null,
       };
     }
