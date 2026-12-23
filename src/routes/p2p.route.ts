@@ -442,7 +442,7 @@ export const p2pRoutes: FastifyPluginAsync = async (fastify) => {
       const outputPath = pathMod.default.join(generatedDir, `${videoId}.mp4`);
       let resultPath = framesDir;
       try {
-        const { execFile } = await import('child_process');
+        const { execFile } = await import('../../lib/utils/child-process.ts');
         const { promisify } = await import('util');
         const execFileAsync = promisify(execFile);
         const framePattern = pathMod.default.join(framesDir, 'frame_%06d.png');

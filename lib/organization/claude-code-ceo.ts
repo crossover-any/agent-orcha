@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from '../utils/child-process.ts';
 import type { Organization, Ticket } from './types.ts';
 import type { OrgChartManager } from './org-chart-manager.ts';
 import type { OrgManager } from './org-manager.ts';
@@ -22,7 +22,7 @@ interface ClaudeCodeResult {
 export class ClaudeCodeCEO {
   private orgId: string;
   private deps: ClaudeCodeCEODeps;
-  private activeProcess: import('node:child_process').ChildProcess | null = null;
+  private activeProcess: ChildProcess | null = null;
 
   constructor(orgId: string, deps: ClaudeCodeCEODeps) {
     this.orgId = orgId;

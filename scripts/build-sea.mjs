@@ -73,6 +73,21 @@ const inlineStaticReadsPlugin = {
       };
     });
 
+    // node-omni-orcha gpu/system helpers call execFileSync('nvidia-smi', ...) without
+    // windowsHide. In a GUI-subsystem SEA binary that spawns a visible console window.
+    // Redirect their child_process import to our windowsHide wrapper.
+    const childProcessWrapper = path.resolve('lib/utils/child-process.ts');
+    build.onLoad({ filter: /node-omni-orcha[\\/](?:src|dist)[\\/]utils[\\/](?:gpu|system)\.[tj]s$/ }, async (args) => {
+      let contents = await fs.promises.readFile(args.path, 'utf8');
+      let rel = path.relative(path.dirname(args.path), childProcessWrapper).replace(/\\/g, '/');
+      if (!rel.startsWith('.')) rel = './' + rel;
+      contents = contents.replace(
+        /from\s+['"](?:node:)?child_process['"]/g,
+        `from ${JSON.stringify(rel)}`,
+      );
+      return { contents, loader: 'js' };
+    });
+
     // node-omni-orcha binding loader — replace with SEA-aware dlopen shim.
     // The original uses createRequire(import.meta.url) which breaks in CJS SEA bundles.
     build.onLoad({ filter: /node-omni-orcha[\\/](?:src|dist)[\\/]binding-loader\.[tj]s$/ }, async (args) => {
@@ -279,12 +294,18 @@ for (const addon of ['sodium-native', 'udx-native']) {
   };
   const tcPkg = tcPkgMap[`${platform}-${arch}`];
   if (tcPkg) {
-    const tcBinPath = path.join('node_modules', tcPkg, 'bin', tcBinName);
-    if (fs.existsSync(tcBinPath)) {
+    // npm may hoist the platform binary to the top-level node_modules or nest it
+    // under @agent-orcha/trayconsolejs/node_modules (depending on install tree).
+    const tcCandidates = [
+      path.join('node_modules', tcPkg, 'bin', tcBinName),
+      path.join('node_modules', '@agent-orcha', 'trayconsolejs', 'node_modules', tcPkg, 'bin', tcBinName),
+    ];
+    const tcBinPath = tcCandidates.find((p) => fs.existsSync(p));
+    if (tcBinPath) {
       assets[`native/${tcBinName}`] = tcBinPath;
-      console.log(`Embedding trayconsole from: ${tcPkg}`);
+      console.log(`Embedding trayconsole from: ${tcBinPath}`);
     } else {
-      console.warn(`trayconsole binary not found: ${tcBinPath} — tray/console window won't work in SEA`);
+      console.warn(`trayconsole binary not found (tried: ${tcCandidates.join(', ')}) — tray/console window won't work in SEA`);
     }
   }
 }
@@ -337,7 +358,20 @@ if (platform === 'darwin') {
     } else {
       console.warn(`${icoPath} not found — .exe will use default Node icon`);
     }
-    await rcedit(outputPath, opts);
+    // Antivirus/indexers briefly lock the freshly written exe on Windows,
+    // so retry a few times before giving up.
+    let lastErr;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await rcedit(outputPath, opts);
+        lastErr = undefined;
+        break;
+      } catch (e) {
+        lastErr = e;
+        await new Promise((r) => setTimeout(r, 1000 * attempt));
+      }
+    }
+    if (lastErr) throw lastErr;
     console.log('Patched .exe' + (opts.icon ? ' (icon stamped)' : ''));
   } catch (e) {
     console.warn(`rcedit failed: ${e.message} — install with: npm i -D rcedit`);
